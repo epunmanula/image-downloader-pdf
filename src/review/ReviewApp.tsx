@@ -121,11 +121,12 @@ export const ReviewApp: React.FC = () => {
     try {
       const msg: RuntimeMessage =
         kind === 'pdf'
-          ? { type: 'BG_EXPORT_PDF', sessionId: session.sessionId, pageMode: pdfPageMode, marginPt }
+          ? { type: 'BG_EXPORT_PDF', sessionId: session.sessionId, session, pageMode: pdfPageMode, marginPt }
           : kind === 'zip'
             ? {
                 type: 'BG_EXPORT_ZIP',
                 sessionId: session.sessionId,
+                session,
                 includePdf: includePdfInZip,
                 pageMode: pdfPageMode,
                 marginPt,
@@ -133,6 +134,7 @@ export const ReviewApp: React.FC = () => {
             : {
                 type: 'BG_EXPORT_BOTH',
                 sessionId: session.sessionId,
+                session,
                 includePdfInZip,
                 pageMode: pdfPageMode,
                 marginPt,

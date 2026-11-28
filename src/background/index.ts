@@ -1,3 +1,4 @@
+import { EXTENSION_BUILD_ID } from '@/shared/constants';
 import { appendLog } from '@/shared/logger';
 import type { ContentScriptRequest, ContentScriptResponse, RuntimeMessage } from '@/shared/messages';
 import type {
@@ -810,12 +811,20 @@ async function startCapture(options: CaptureRequestOptions): Promise<CaptureSess
 async function triggerExportDownload(params: {
   kind: 'pdf' | 'zip' | 'both';
   sessionId: string;
+  fallbackSession?: CaptureSessionMetadata;
   pageMode: PdfPageMode;
   marginPt: number;
   includePdfInZip: boolean;
 }): Promise<{ files: string[]; slideCount: number; pdfPageCount: number }> {
-  const session = await getActiveSession();
-  if (!session || session.sessionId !== params.sessionId) {
+  const stored = await getActiveSession();
+  const session =
+    stored && stored.sessionId === params.sessionId
+      ? stored
+      : params.fallbackSession && params.fallbackSession.sessionId === params.sessionId
+        ? params.fallbackSession
+        : stored;
+
+  if (!session) {
     throw new Error('Active capture session not found for export.');
   }
 
@@ -1100,7 +1109,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
 
         case 'BG_GET_STATUS': {
           const session = await getActiveSession();
-          return { ok: true, session };
+          return { ok: true, session, buildId: EXTENSION_BUILD_ID };
         }
 
         case 'BG_START_MANUAL_PICKER': {
@@ -1126,6 +1135,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
           const result = await triggerExportDownload({
             kind: 'pdf',
             sessionId: message.sessionId,
+            fallbackSession: message.session,
             pageMode: message.pageMode,
             marginPt: message.marginPt,
             includePdfInZip: false,
@@ -1137,6 +1147,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
           const result = await triggerExportDownload({
             kind: 'zip',
             sessionId: message.sessionId,
+            fallbackSession: message.session,
             pageMode: message.pageMode,
             marginPt: message.marginPt,
             includePdfInZip: message.includePdf,
@@ -1148,6 +1159,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
           const result = await triggerExportDownload({
             kind: 'both',
             sessionId: message.sessionId,
+            fallbackSession: message.session,
             pageMode: message.pageMode,
             marginPt: message.marginPt,
             includePdfInZip: message.includePdfInZip,

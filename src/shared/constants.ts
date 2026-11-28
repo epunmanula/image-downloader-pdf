@@ -1,5 +1,7 @@
 import { ExtensionSettings, SelectorRegistry } from './types';
 
+export const EXTENSION_BUILD_ID = '1.0.2';
+
 export const DEFAULT_SELECTOR_REGISTRY: SelectorRegistry = {
   presentationRoots: [
     '.h5p-course-presentation',

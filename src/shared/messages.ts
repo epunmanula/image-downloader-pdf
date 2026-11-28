@@ -37,9 +37,9 @@ export type RuntimeMessage =
   | { type: 'BG_CLEAR_SESSION'; sessionId?: string }
   | { type: 'BG_GET_STATUS' }
   | { type: 'BG_START_MANUAL_PICKER'; frameId?: number }
-  | { type: 'BG_EXPORT_PDF'; sessionId: string; pageMode: PdfPageMode; marginPt: number }
-  | { type: 'BG_EXPORT_ZIP'; sessionId: string; includePdf: boolean; pageMode: PdfPageMode; marginPt: number }
-  | { type: 'BG_EXPORT_BOTH'; sessionId: string; includePdfInZip: boolean; pageMode: PdfPageMode; marginPt: number }
+  | { type: 'BG_EXPORT_PDF'; sessionId: string; session?: CaptureSessionMetadata; pageMode: PdfPageMode; marginPt: number }
+  | { type: 'BG_EXPORT_ZIP'; sessionId: string; session?: CaptureSessionMetadata; includePdf: boolean; pageMode: PdfPageMode; marginPt: number }
+  | { type: 'BG_EXPORT_BOTH'; sessionId: string; session?: CaptureSessionMetadata; includePdfInZip: boolean; pageMode: PdfPageMode; marginPt: number }
   | { type: 'BG_EXPORT_INDIVIDUAL_FILES'; sessionId: string }
   | { type: 'BG_INSPECT_H5P_URL'; url: string; tabId: number; frameId: number }
   | { type: 'CONTENT_MANUAL_REGION_SELECTED'; manualRegion: ManualRegionSpec }

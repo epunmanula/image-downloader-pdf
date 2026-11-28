@@ -18,6 +18,9 @@ import {
   Upload,
 } from 'lucide-react';
 import { inspectH5pArchive } from '@/export/h5pParser';
+import { generateSlidesPdf } from '@/export/pdfGenerator';
+import { generateSlidesZip } from '@/export/zipGenerator';
+import { EXTENSION_BUILD_ID } from '@/shared/constants';
 import type { RuntimeMessage } from '@/shared/messages';
 import type {
   CaptureSessionMetadata,
@@ -29,8 +32,8 @@ import type {
   SlideSummaryItem,
   StartPositionMode,
 } from '@/shared/types';
-import { computeMissingSlides, formatBytes } from '@/shared/utils';
-import { getSlideSummariesBySession } from '@/storage/indexedDb';
+import { computeMissingSlides, formatBytes, sanitizeFolderName } from '@/shared/utils';
+import { getSlidesBySession, getSlideSummariesBySession } from '@/storage/indexedDb';
 import { getSettings } from '@/storage/settings';
 
 type EngineTab = 'visual' | 'h5p';
@@ -116,10 +119,15 @@ export const PopupApp: React.FC = () => {
         await chrome.storage.local.remove('lms_slide_saver_pending_manual_region');
       }
 
-      const statusRes = await sendBg<{ session: CaptureSessionMetadata | null }>({
+      const statusRes = await sendBg<{ session: CaptureSessionMetadata | null; buildId?: string }>({
         type: 'BG_GET_STATUS',
       });
       if (!active) return;
+      if (statusRes.buildId !== EXTENSION_BUILD_ID) {
+        setErrorBanner(
+          'Extension was updated on disk. Please open chrome://extensions and click Reload (↻) on LMS Slide Saver.'
+        );
+      }
       setSession(statusRes.session);
       await refreshSlides(statusRes.session?.sessionId);
       await runScan(pendingRegion);
@@ -275,6 +283,7 @@ export const PopupApp: React.FC = () => {
           ? {
               type: 'BG_EXPORT_PDF',
               sessionId: session.sessionId,
+              session,
               pageMode: pdfPageMode,
               marginPt: pdfMarginPt,
             }
@@ -282,6 +291,7 @@ export const PopupApp: React.FC = () => {
             ? {
                 type: 'BG_EXPORT_ZIP',
                 sessionId: session.sessionId,
+                session,
                 includePdf: includePdfInZip,
                 pageMode: pdfPageMode,
                 marginPt: pdfMarginPt,
@@ -289,6 +299,7 @@ export const PopupApp: React.FC = () => {
             : {
                 type: 'BG_EXPORT_BOTH',
                 sessionId: session.sessionId,
+                session,
                 includePdfInZip,
                 pageMode: pdfPageMode,
                 marginPt: pdfMarginPt,
@@ -300,8 +311,71 @@ export const PopupApp: React.FC = () => {
           res.pdfPageCount ? `, ${res.pdfPageCount} PDF pages` : ''
         }).`
       );
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } catch {
+      // Direct in-popup export fallback so PDF/ZIP still downloads even if offscreen/worker context was stale
+      try {
+        const storedSlides = await getSlidesBySession(session.sessionId, false);
+        if (storedSlides.length === 0) {
+          throw new Error('No captured slides found in IndexedDB.');
+        }
+        const safeTitle = sanitizeFolderName(session.title, 'Presentation');
+        const downloaded: string[] = [];
+        let pdfBytes: Uint8Array | undefined;
+        let pdfPages = 0;
+
+        const triggerDirectDownload = async (blob: Blob, filename: string) => {
+          const reader = new FileReader();
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error ?? new Error('Failed to encode file'));
+            reader.readAsDataURL(blob);
+          });
+          await chrome.downloads.download({
+            url: dataUrl,
+            filename,
+            conflictAction: 'uniquify',
+            saveAs: false,
+          });
+        };
+
+        if (kind === 'pdf' || kind === 'both' || (kind === 'zip' && includePdfInZip)) {
+          const pdfResult = await generateSlidesPdf({
+            slides: storedSlides,
+            title: session.title,
+            pageMode: pdfPageMode,
+            marginPt: pdfMarginPt,
+          });
+          pdfBytes = pdfResult.bytes;
+          pdfPages = pdfResult.pageCount;
+          if (kind === 'pdf' || kind === 'both') {
+            const pdfBlob = new Blob([pdfBytes.slice().buffer], { type: 'application/pdf' });
+            const pdfName = `${safeTitle}/${safeTitle}.pdf`;
+            await triggerDirectDownload(pdfBlob, pdfName);
+            downloaded.push(pdfName);
+          }
+        }
+
+        if (kind === 'zip' || kind === 'both') {
+          const zipResult = await generateSlidesZip({
+            session,
+            slides: storedSlides,
+            pdfBytes: includePdfInZip ? pdfBytes : undefined,
+          });
+          const zipName = `${safeTitle}/${safeTitle}_Images.zip`;
+          await triggerDirectDownload(zipResult.blob, zipName);
+          downloaded.push(zipName);
+        }
+
+        setStatusMessage(
+          `Downloaded: ${downloaded.join(' & ')} (${storedSlides.length} slides${
+            pdfPages ? `, ${pdfPages} PDF pages` : ''
+          }).`
+        );
+      } catch (fallbackErr) {
+        setErrorBanner(
+          fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)
+        );
+      }
     } finally {
       setExporting(false);
     }
