@@ -76,6 +76,35 @@ export function scrollStageIntoView(
       });
       win = win.parent;
     }
+
+    // Ensure fixed top navbars (e.g. Moodle Boost .fixed-top) do not overlap top of slide
+    const topDoc = window.top?.document ?? document;
+    const fixedBars = Array.from(
+      topDoc.querySelectorAll<HTMLElement>('nav.fixed-top, header.fixed-top, .navbar.fixed-top')
+    );
+    let maxBarBottom = 0;
+    for (const bar of fixedBars) {
+      const st = (topDoc.defaultView ?? window).getComputedStyle(bar);
+      if (st.display !== 'none' && st.visibility !== 'hidden') {
+        const br = bar.getBoundingClientRect();
+        if (br.top <= 5 && br.bottom > maxBarBottom && br.height < 160) {
+          maxBarBottom = br.bottom;
+        }
+      }
+    }
+    if (maxBarBottom > 0) {
+      const targetRect = (hostIframe ?? stage).getBoundingClientRect();
+      if (targetRect.top < maxBarBottom + 4) {
+        const delta = targetRect.top - (maxBarBottom + 6);
+        const scrollRoot =
+          topDoc.querySelector<HTMLElement>('#page') ?? topDoc.scrollingElement;
+        if (scrollRoot) {
+          scrollRoot.scrollTop += delta;
+        } else {
+          (window.top ?? window).scrollBy(0, delta);
+        }
+      }
+    }
   } catch {
     // Ignore cross-origin parent access errors.
   }
@@ -265,7 +294,7 @@ export async function navigateSlideStep(
   const resolved = resolvePresentationDom(doc, overrides);
   const effectiveDoc = resolved.targetDoc ?? doc;
   const beforeProgress = readSlideProgress(effectiveDoc, resolved, overrides);
-  const observeTarget = resolved.stage ?? resolved.root ?? effectiveDoc.body;
+  const observeTarget = resolved.root ?? resolved.stage ?? effectiveDoc.body;
   const beforeFingerprint = computeSlideDomFingerprint(observeTarget);
 
   const button = direction === 'next' ? resolved.nextButton : resolved.prevButton;

@@ -131,14 +131,19 @@ function isElementVisibleInDoc(el: Element | null, ownerDoc: Document): el is HT
 function queryFirstVisibleInDoc(
   root: ParentNode,
   selectors: string[],
-  ownerDoc: Document
+  ownerDoc: Document,
+  minWidth = 2,
+  minHeight = 2
 ): { element: HTMLElement | null; selector: string | null } {
   for (const selector of selectors) {
     try {
       const matches = root.querySelectorAll(selector);
       for (const candidate of matches) {
         if (isElementVisibleInDoc(candidate, ownerDoc)) {
-          return { element: candidate, selector };
+          const r = candidate.getBoundingClientRect();
+          if (r.width >= minWidth && r.height >= minHeight) {
+            return { element: candidate, selector };
+          }
         }
       }
     } catch {
@@ -202,7 +207,7 @@ function resolveInSingleDocument(
   }
 
   if (!stage) {
-    const stageMatch = queryFirstVisibleInDoc(scope, registry.slideStageContainers, doc);
+    const stageMatch = queryFirstVisibleInDoc(scope, registry.slideStageContainers, doc, 80, 60);
     stage = stageMatch.element;
     matchedStageSelector = stageMatch.selector;
   }

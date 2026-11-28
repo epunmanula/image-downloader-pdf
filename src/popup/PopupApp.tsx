@@ -36,7 +36,7 @@ import { computeMissingSlides, formatBytes, sanitizeFolderName } from '@/shared/
 import { getSlidesBySession, getSlideSummariesBySession } from '@/storage/indexedDb';
 import { getSettings } from '@/storage/settings';
 
-type EngineTab = 'visual' | 'h5p';
+type EngineTab = 'visual' | 'h5p' | 'img2pdf';
 
 async function sendBg<T = Record<string, unknown>>(message: RuntimeMessage): Promise<T> {
   const res = (await chrome.runtime.sendMessage(message)) as { ok: boolean; error?: string } & T;
@@ -69,6 +69,9 @@ export const PopupApp: React.FC = () => {
 
   const [h5pInspection, setH5pInspection] = useState<H5pPackageInspection | null>(null);
   const [h5pBusy, setH5pBusy] = useState<boolean>(false);
+  const [localImages, setLocalImages] = useState<File[]>([]);
+  const [localPdfBusy, setLocalPdfBusy] = useState<boolean>(false);
+  const [localPdfTitle, setLocalPdfTitle] = useState<string>('Presentation_Slides');
 
   const refreshSlides = useCallback(async (sessionId: string | undefined) => {
     if (!sessionId) {
@@ -432,6 +435,83 @@ export const PopupApp: React.FC = () => {
     }
   };
 
+  const handleLocalImagesSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const sorted = Array.from(fileList)
+      .filter((f) => /^image\/(png|jpeg|jpg|webp)$/i.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    setLocalImages(sorted);
+    if (detection?.title && detection.title !== 'Scanning active tab...') {
+      setLocalPdfTitle(detection.title);
+    }
+  };
+
+  const handleBuildLocalImagesPdf = async () => {
+    if (localImages.length === 0) return;
+    setLocalPdfBusy(true);
+    setErrorBanner('');
+    setStatusMessage('');
+    try {
+      const slideRecords = await Promise.all(
+        localImages.map(async (file, index) => {
+          const lower = file.name.toLowerCase();
+          const format = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+            ? ('jpeg' as const)
+            : lower.endsWith('.webp')
+              ? ('webp' as const)
+              : ('png' as const);
+          const bmp = await createImageBitmap(file);
+          const width = bmp.width;
+          const height = bmp.height;
+          bmp.close();
+          return {
+            id: `local:${index + 1}`,
+            sessionId: 'local',
+            slideNumber: index + 1,
+            filename: file.name,
+            format,
+            width,
+            height,
+            byteSize: file.size,
+            sha256: `local-${index}`,
+            dhash: '0000000000000000',
+            capturedAt: Date.now(),
+            attempts: 1,
+            blob: file,
+            thumbnailDataUrl: '',
+          };
+        })
+      );
+
+      const pdfResult = await generateSlidesPdf({
+        slides: slideRecords,
+        title: localPdfTitle || 'Presentation_Slides',
+        pageMode: pdfPageMode,
+        marginPt: pdfMarginPt,
+      });
+      const safeTitle = sanitizeFolderName(localPdfTitle, 'Presentation_Slides');
+      const pdfBlob = new Blob([pdfResult.bytes.slice().buffer], { type: 'application/pdf' });
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error ?? new Error('Failed to encode PDF'));
+        reader.readAsDataURL(pdfBlob);
+      });
+      await chrome.downloads.download({
+        url: dataUrl,
+        filename: `${safeTitle}/${safeTitle}.pdf`,
+        conflictAction: 'uniquify',
+        saveAs: false,
+      });
+      setStatusMessage(`PDF created from ${localImages.length} image(s): ${safeTitle}/${safeTitle}.pdf`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLocalPdfBusy(false);
+    }
+  };
+
   const openPage = (path: string) => {
     void chrome.tabs.create({ url: chrome.runtime.getURL(path) });
   };
@@ -580,17 +660,89 @@ export const PopupApp: React.FC = () => {
           className={`tab-btn ${engineTab === 'visual' ? 'active' : ''}`}
           onClick={() => setEngineTab('visual')}
         >
-          Engine B: Visual Capture (Primary)
+          Visual Capture
+        </button>
+        <button
+          className={`tab-btn ${engineTab === 'img2pdf' ? 'active' : ''}`}
+          onClick={() => setEngineTab('img2pdf')}
+        >
+          Images → PDF
         </button>
         <button
           className={`tab-btn ${engineTab === 'h5p' ? 'active' : ''}`}
           onClick={() => setEngineTab('h5p')}
         >
-          Engine A: H5P Package
+          H5P Package
         </button>
       </div>
 
-      {engineTab === 'h5p' ? (
+      {engineTab === 'img2pdf' ? (
+        <section className="card">
+          <div className="card-title">
+            <span>Convert Downloaded Images to PDF</span>
+          </div>
+          <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 12 }}>
+            Select your downloaded slide images (<code>slide_001.png ...</code>). They will be
+            sorted in numerical order and saved as a clean PDF inside a folder with your title.
+          </p>
+          <label>
+            Folder &amp; PDF Title
+            <input
+              type="text"
+              className="input"
+              value={localPdfTitle}
+              onChange={(e) => setLocalPdfTitle(e.target.value)}
+              placeholder="Presentation_Slides"
+            />
+          </label>
+          <label className="btn btn-sm" style={{ alignSelf: 'flex-start' }}>
+            <Upload size={13} />
+            Select Slide Images (PNG / JPG / WebP)
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              style={{ display: 'none' }}
+              onChange={handleLocalImagesSelect}
+            />
+          </label>
+          {localImages.length > 0 && (
+            <div className="stat-box">
+              <strong>{localImages.length} image(s) selected</strong>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                First: {localImages[0].name} → Last: {localImages[localImages.length - 1].name}
+              </div>
+            </div>
+          )}
+          <div className="grid-2">
+            <select
+              className="select"
+              value={pdfPageMode}
+              onChange={(e) => setPdfPageMode(e.target.value as PdfPageMode)}
+            >
+              <option value="original">Original Aspect Ratio</option>
+              <option value="a4-landscape">Fit to A4 Landscape</option>
+            </select>
+            <input
+              type="number"
+              className="input"
+              min={0}
+              max={72}
+              value={pdfMarginPt}
+              onChange={(e) => setPdfMarginPt(Math.max(0, Number(e.target.value) || 0))}
+              title="Margin in points"
+            />
+          </div>
+          <button
+            className="btn btn-primary"
+            onClick={() => void handleBuildLocalImagesPdf()}
+            disabled={localImages.length === 0 || localPdfBusy}
+          >
+            <FileText size={14} />
+            {localPdfBusy ? 'Building PDF...' : 'Create & Download PDF'}
+          </button>
+        </section>
+      ) : engineTab === 'h5p' ? (
         <section className="card">
           <div className="card-title">
             <span>H5P Direct Extraction (Permitted Only)</span>

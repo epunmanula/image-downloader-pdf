@@ -11,12 +11,13 @@ export const DEFAULT_SELECTOR_REGISTRY: SelectorRegistry = {
     '.h5p-iframe-wrapper',
   ],
   slideStageContainers: [
+    '.h5p-slide.h5p-current',
+    '.h5p-slides-wrapper > .h5p-slide[aria-hidden="false"]',
     '.h5p-slides-wrapper',
     '.h5p-box-wrapper .h5p-slides-wrapper',
     '.h5p-presentation-wrapper > .h5p-slides-wrapper',
     '.h5p-presentation-wrapper',
     '.h5p-box-wrapper',
-    '.h5p-slide.h5p-current',
   ],
   activeSlideElements: [
     '.h5p-slide.h5p-current',
