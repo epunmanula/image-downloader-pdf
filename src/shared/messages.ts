@@ -3,6 +3,7 @@ import type {
   CaptureSessionMetadata,
   DetectionResult,
   ExtensionSettings,
+  ExtractedPageImage,
   ImageFormat,
   ManualRegionSpec,
   PdfPageMode,
@@ -15,6 +16,8 @@ export type ContentScriptRequest =
   | { type: 'CONTENT_PREPARE_SLIDE'; customSelectors?: SelectorRegistryOverrides; manualRegion?: ManualRegionSpec; autoScroll: boolean }
   | { type: 'CONTENT_NAVIGATE_STEP'; direction: 'next' | 'prev'; customSelectors?: SelectorRegistryOverrides; maxWaitMs: number; settleDelayMs: number }
   | { type: 'CONTENT_WAIT_READY'; customSelectors?: SelectorRegistryOverrides; maxWaitMs: number; settleDelayMs: number }
+  | { type: 'CONTENT_EXTRACT_IMAGES' }
+  | { type: 'CONTENT_FETCH_IMAGE_DATA_URL'; url: string }
   | { type: 'CONTENT_START_MANUAL_PICKER' }
   | { type: 'CONTENT_CANCEL_MANUAL_PICKER' }
   | { type: 'CONTENT_HIDE_TRANSIENT_UI'; hide: boolean };
@@ -24,10 +27,15 @@ export type ContentScriptResponse =
   | { ok: true; slideRect: ViewportRect; currentSlide: number; totalSlides: number; domFingerprint: string; warnings: string[] }
   | { ok: true; manualRegion: ManualRegionSpec }
   | { ok: true; navigated: boolean; currentSlide: number; totalSlides: number; changed: boolean; reason?: string }
+  | { ok: true; images: ExtractedPageImage[] }
+  | { ok: true; dataUrl: string; mimeType: string; width: number; height: number }
   | { ok: false; error: string };
 
 export type RuntimeMessage =
   | { type: 'BG_SCAN_ACTIVE_TAB'; manualRegion?: ManualRegionSpec }
+  | { type: 'BG_EXTRACT_PAGE_IMAGES' }
+  | { type: 'BG_IMPORT_EXTRACTED_IMAGES'; images: ExtractedPageImage[]; title: string; pageUrl: string }
+  | { type: 'BG_AUTO_EXTRACT_SLIDE_IMAGES'; minWidth: number; minHeight: number }
   | { type: 'BG_REQUEST_FRAME_PERMISSION'; originPattern: string }
   | { type: 'BG_START_CAPTURE'; options: CaptureRequestOptions }
   | { type: 'BG_PAUSE_CAPTURE'; reason?: string }

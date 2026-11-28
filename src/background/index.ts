@@ -6,6 +6,8 @@ import type {
   CaptureSessionMetadata,
   DetectionResult,
   ExtensionSettings,
+  ExtractedPageImage,
+  ImageFormat,
   ManualRegionSpec,
   PdfPageMode,
   StoredSlideImage,
@@ -15,6 +17,7 @@ import {
   computeMissingSlides,
   formatSlideFilename,
   sanitizeFolderName,
+  sha256Hex,
   sleep,
 } from '@/shared/utils';
 import {
@@ -964,6 +967,398 @@ chrome.downloads.onChanged.addListener((delta) => {
   }
 });
 
+async function buildThumbnailInWorker(blob: Blob): Promise<string> {
+  try {
+    const bmp = await createImageBitmap(blob);
+    try {
+      const scale = Math.min(1, 320 / Math.max(1, bmp.width));
+      const tw = Math.max(1, Math.round(bmp.width * scale));
+      const th = Math.max(1, Math.round(bmp.height * scale));
+      const canvas = new OffscreenCanvas(tw, th);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      ctx.drawImage(bmp, 0, 0, tw, th);
+      const thumbBlob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.78 });
+      const buf = await thumbBlob.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const chunkSize = 0x8000;
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+      }
+      return `data:image/jpeg;base64,${btoa(binary)}`;
+    } finally {
+      bmp.close();
+    }
+  } catch {
+    return '';
+  }
+}
+
+function inferImageFormat(mimeType: string): ImageFormat {
+  const m = mimeType.toLowerCase();
+  if (m.includes('jpeg') || m.includes('jpg')) return 'jpeg';
+  if (m.includes('webp')) return 'webp';
+  return 'png';
+}
+
+async function extractAllPageImages(): Promise<{
+  images: ExtractedPageImage[];
+  title: string;
+  pageUrl: string;
+}> {
+  const tab = await getActiveTab();
+  const tabId = tab.id!;
+  const frameIds = await injectContentScripts(tabId);
+  const byUrl = new Map<string, ExtractedPageImage>();
+
+  for (const frameId of frameIds) {
+    try {
+      const resp = await sendToFrame(tabId, frameId, { type: 'CONTENT_EXTRACT_IMAGES' });
+      if (resp.ok && 'images' in resp) {
+        for (const img of resp.images) {
+          const item = { ...img, frameId };
+          const prev = byUrl.get(item.url);
+          if (!prev) {
+            byUrl.set(item.url, item);
+          } else {
+            if (
+              typeof item.slideNumber === 'number' &&
+              (typeof prev.slideNumber !== 'number' || item.slideNumber < prev.slideNumber)
+            ) {
+              prev.slideNumber = item.slideNumber;
+            }
+            if (item.width > prev.width) prev.width = item.width;
+            if (item.height > prev.height) prev.height = item.height;
+          }
+        }
+      }
+    } catch {
+      // Ignore unreachable frame.
+    }
+  }
+
+  const images = Array.from(byUrl.values()).sort((a, b) => {
+    const sa = typeof a.slideNumber === 'number' ? a.slideNumber : Number.MAX_SAFE_INTEGER;
+    const sb = typeof b.slideNumber === 'number' ? b.slideNumber : Number.MAX_SAFE_INTEGER;
+    if (sa !== sb) return sa - sb;
+    return a.orderIndex - b.orderIndex;
+  });
+
+  const cleanTitle = (tab.title || 'Presentation').replace(/\s*\|\s*[^|]+$/, '').trim();
+  return {
+    images,
+    title: cleanTitle || 'Presentation',
+    pageUrl: tab.url || '',
+  };
+}
+
+async function saveRawFetchedImageAsSlide(params: {
+  sessionId: string;
+  tabId: number;
+  frameId: number;
+  imageUrl: string;
+  slideNumber: number;
+  existingShaMap: Map<string, number>;
+}): Promise<StoredSlideImage> {
+  const { sessionId, tabId, frameId, imageUrl, slideNumber, existingShaMap } = params;
+  const fetched = await sendToFrame(tabId, frameId, {
+    type: 'CONTENT_FETCH_IMAGE_DATA_URL',
+    url: imageUrl,
+  });
+
+  if (!fetched.ok || !('dataUrl' in fetched)) {
+    throw new Error(!fetched.ok ? fetched.error : 'Failed to fetch image from page.');
+  }
+
+  const blob = await dataUrlToBlob(fetched.dataUrl);
+  const buf = await blob.arrayBuffer();
+  const sha256 = await sha256Hex(buf);
+  const format = inferImageFormat(fetched.mimeType);
+  const thumbnailDataUrl = await buildThumbnailInWorker(blob);
+
+  const duplicateOfSlide = existingShaMap.get(sha256);
+  if (!existingShaMap.has(sha256)) {
+    existingShaMap.set(sha256, slideNumber);
+  }
+
+  const record: StoredSlideImage = {
+    id: makeSlideRecordId(sessionId, slideNumber),
+    sessionId,
+    slideNumber,
+    filename: formatSlideFilename(slideNumber, format),
+    format,
+    width: fetched.width,
+    height: fetched.height,
+    byteSize: blob.size,
+    sha256,
+    dhash: '0000000000000000',
+    duplicateOfSlide,
+    capturedAt: Date.now(),
+    attempts: 1,
+    blob,
+    thumbnailDataUrl,
+  };
+
+  await saveSlideImage(record);
+  return record;
+}
+
+async function importExtractedImagesSession(params: {
+  images: ExtractedPageImage[];
+  title: string;
+  pageUrl: string;
+}): Promise<CaptureSessionMetadata> {
+  const tab = await getActiveTab();
+  const tabId = tab.id!;
+  await injectContentScripts(tabId);
+
+  const sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const total = params.images.length;
+  const session: CaptureSessionMetadata = {
+    sessionId,
+    tabId,
+    frameId: params.images[0]?.frameId ?? 0,
+    pageUrl: params.pageUrl || tab.url || '',
+    frameUrl: params.pageUrl || tab.url || '',
+    title: params.title || 'Extracted_Images',
+    platform: 'generic-presentation',
+    totalSlides: total,
+    startSlide: 1,
+    endSlide: total,
+    initialSlideOnStart: 1,
+    currentSlide: 1,
+    status: 'capturing',
+    phaseMessage: `Extracting ${total} raw image(s)...`,
+    capturedSlides: [],
+    failedSlides: {},
+    duplicateSlides: {},
+    imageFormat: 'png',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  await saveActiveSession(session);
+  broadcastSession(session);
+
+  const shaMap = new Map<string, number>();
+  for (let i = 0; i < total; i += 1) {
+    const slideNum = i + 1;
+    const item = params.images[i];
+    session.currentSlide = slideNum;
+    session.phaseMessage = `Downloading raw image ${slideNum} of ${total}...`;
+    try {
+      const saved = await saveRawFetchedImageAsSlide({
+        sessionId,
+        tabId,
+        frameId: item.frameId,
+        imageUrl: item.url,
+        slideNumber: slideNum,
+        existingShaMap: shaMap,
+      });
+      session.capturedSlides.push(slideNum);
+      if (typeof saved.duplicateOfSlide === 'number') {
+        session.duplicateSlides[slideNum] = saved.duplicateOfSlide;
+      }
+    } catch (err) {
+      session.failedSlides[slideNum] = err instanceof Error ? err.message : String(err);
+    }
+    session.updatedAt = Date.now();
+    await saveActiveSession(session);
+    broadcastSession(session);
+  }
+
+  session.status = 'completed';
+  session.completedAt = Date.now();
+  session.phaseMessage = `Extracted ${session.capturedSlides.length} raw image(s).`;
+  session.updatedAt = Date.now();
+  await saveActiveSession(session);
+  broadcastSession(session);
+  return session;
+}
+
+async function runAutoExtractSlidesLoop(
+  session: CaptureSessionMetadata,
+  minWidth: number,
+  minHeight: number
+): Promise<void> {
+  const settings = await getSettings();
+  const controller = { cancelled: false, paused: false, pauseReason: undefined as string | undefined };
+  captureAbortController = controller;
+
+  try {
+    await injectContentScripts(session.tabId);
+    const existingShaMap = new Map<string, number>();
+
+    if (session.currentSlide !== 1 && session.totalSlides > 1) {
+      await navigateToTargetSlide({
+        tabId: session.tabId,
+        frameId: session.frameId,
+        currentSlide: session.currentSlide,
+        targetSlide: 1,
+        settings,
+        session,
+        controller,
+      });
+    }
+
+    if (controller.cancelled || controller.paused) {
+      await finalizePausedOrCancelled(session, controller);
+      return;
+    }
+
+    session.status = 'capturing';
+    await saveActiveSession(session);
+    broadcastSession(session);
+
+    for (let slideNum = 1; slideNum <= session.endSlide; slideNum += 1) {
+      if (controller.cancelled || controller.paused) {
+        await finalizePausedOrCancelled(session, controller);
+        return;
+      }
+
+      session.currentSlide = slideNum;
+      session.phaseMessage = `Extracting slide ${slideNum} of ${session.endSlide} (raw image)...`;
+      session.updatedAt = Date.now();
+      await saveActiveSession(session);
+      broadcastSession(session);
+
+      await sendToFrame(session.tabId, session.frameId, {
+        type: 'CONTENT_WAIT_READY',
+        customSelectors: settings.customSelectors,
+        maxWaitMs: settings.maxWaitPerSlideMs,
+        settleDelayMs: settings.navigationDelayMs,
+      });
+
+      const extractResp = await sendToFrame(session.tabId, session.frameId, {
+        type: 'CONTENT_EXTRACT_IMAGES',
+      });
+
+      let saved: StoredSlideImage | null = null;
+      if (extractResp.ok && 'images' in extractResp) {
+        const candidates = extractResp.images
+          .filter(
+            (img) =>
+              img.slideNumber === slideNum &&
+              img.width >= minWidth &&
+              img.height >= minHeight
+          )
+          .sort((a, b) => b.width * b.height - a.width * a.height);
+
+        const bestImg = candidates[0];
+        if (bestImg) {
+          saved = await saveRawFetchedImageAsSlide({
+            sessionId: session.sessionId,
+            tabId: session.tabId,
+            frameId: session.frameId,
+            imageUrl: bestImg.url,
+            slideNumber: slideNum,
+            existingShaMap,
+          });
+        }
+      }
+
+      // Fallback to clean cropped visual capture if this specific slide has no single raw image
+      if (!saved) {
+        const tab = await chrome.tabs.get(session.tabId);
+        if (tab.active) {
+          saved = await captureSingleSlide({
+            session,
+            slideNumber: slideNum,
+            settings,
+            windowId: tab.windowId,
+            existingShaMap,
+          });
+        } else {
+          session.failedSlides[slideNum] =
+            'Slide had no raw image and tab was inactive for visual fallback.';
+        }
+      }
+
+      if (saved) {
+        delete session.failedSlides[slideNum];
+        if (!session.capturedSlides.includes(slideNum)) {
+          session.capturedSlides = [...session.capturedSlides, slideNum].sort((a, b) => a - b);
+        }
+        if (typeof saved.duplicateOfSlide === 'number') {
+          session.duplicateSlides[slideNum] = saved.duplicateOfSlide;
+        }
+      }
+
+      session.updatedAt = Date.now();
+      await saveActiveSession(session);
+      broadcastSession(session);
+
+      if (slideNum < session.endSlide) {
+        await advanceOneSlideWithRetry(session, slideNum, settings, controller);
+      }
+    }
+
+    session.status = 'completed';
+    session.completedAt = Date.now();
+    session.phaseMessage = `Completed: ${session.capturedSlides.length} clean slide(s) ready for PDF/ZIP.`;
+    session.updatedAt = Date.now();
+    await saveActiveSession(session);
+    broadcastSession(session);
+  } catch (err) {
+    session.status = 'error';
+    session.errorMessage = err instanceof Error ? err.message : String(err);
+    session.phaseMessage = `Error: ${session.errorMessage}`;
+    session.updatedAt = Date.now();
+    await saveActiveSession(session);
+    broadcastSession(session);
+  } finally {
+    if (captureAbortController === controller) {
+      captureAbortController = null;
+    }
+  }
+}
+
+async function startAutoExtractSlideImages(
+  minWidth: number,
+  minHeight: number
+): Promise<CaptureSessionMetadata> {
+  if (captureAbortController) {
+    throw new Error('A capture session is already running.');
+  }
+  const tab = await getActiveTab();
+  const detection = await scanActiveTab();
+  if (!detection.detected) {
+    throw new Error('No presentation detected on this page.');
+  }
+  const totalSlides = Math.max(1, detection.totalSlides || 1);
+  const currentSlide = Math.max(1, Math.min(totalSlides, detection.currentSlide || 1));
+  const sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const session: CaptureSessionMetadata = {
+    sessionId,
+    tabId: tab.id!,
+    frameId: detection.frameId,
+    pageUrl: detection.pageUrl,
+    frameUrl: detection.frameUrl,
+    title: detection.title,
+    platform: detection.platform,
+    totalSlides,
+    startSlide: 1,
+    endSlide: totalSlides,
+    initialSlideOnStart: currentSlide,
+    currentSlide,
+    status: 'preparing',
+    phaseMessage: `Starting raw slide image extraction (1–${totalSlides})...`,
+    capturedSlides: [],
+    failedSlides: {},
+    duplicateSlides: {},
+    imageFormat: 'png',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  await saveActiveSession(session);
+  broadcastSession(session);
+  void runAutoExtractSlidesLoop(session, minWidth, minHeight);
+  return session;
+}
+
 chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
   if (
     !message ||
@@ -979,6 +1374,28 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
         case 'BG_SCAN_ACTIVE_TAB': {
           const detection = await scanActiveTab(message.manualRegion);
           return { ok: true, detection };
+        }
+
+        case 'BG_EXTRACT_PAGE_IMAGES': {
+          const result = await extractAllPageImages();
+          return { ok: true, ...result };
+        }
+
+        case 'BG_IMPORT_EXTRACTED_IMAGES': {
+          const session = await importExtractedImagesSession({
+            images: message.images,
+            title: message.title,
+            pageUrl: message.pageUrl,
+          });
+          return { ok: true, session };
+        }
+
+        case 'BG_AUTO_EXTRACT_SLIDE_IMAGES': {
+          const session = await startAutoExtractSlideImages(
+            message.minWidth,
+            message.minHeight
+          );
+          return { ok: true, session };
         }
 
         case 'BG_REQUEST_FRAME_PERMISSION': {

@@ -26,6 +26,7 @@ import type {
   CaptureSessionMetadata,
   DetectionResult,
   ExtensionSettings,
+  ExtractedPageImage,
   H5pPackageInspection,
   ManualRegionSpec,
   PdfPageMode,
@@ -36,7 +37,7 @@ import { computeMissingSlides, formatBytes, sanitizeFolderName } from '@/shared/
 import { getSlidesBySession, getSlideSummariesBySession } from '@/storage/indexedDb';
 import { getSettings } from '@/storage/settings';
 
-type EngineTab = 'visual' | 'h5p' | 'img2pdf';
+type EngineTab = 'visual' | 'page-images' | 'img2pdf' | 'h5p';
 
 async function sendBg<T = Record<string, unknown>>(message: RuntimeMessage): Promise<T> {
   const res = (await chrome.runtime.sendMessage(message)) as { ok: boolean; error?: string } & T;
@@ -72,6 +73,11 @@ export const PopupApp: React.FC = () => {
   const [localImages, setLocalImages] = useState<File[]>([]);
   const [localPdfBusy, setLocalPdfBusy] = useState<boolean>(false);
   const [localPdfTitle, setLocalPdfTitle] = useState<string>('Presentation_Slides');
+  const [pageImages, setPageImages] = useState<ExtractedPageImage[]>([]);
+  const [selectedImageUrls, setSelectedImageUrls] = useState<Set<string>>(new Set());
+  const [minImgWidth, setMinImgWidth] = useState<number>(250);
+  const [minImgHeight, setMinImgHeight] = useState<number>(150);
+  const [pageImgBusy, setPageImgBusy] = useState<boolean>(false);
 
   const refreshSlides = useCallback(async (sessionId: string | undefined) => {
     if (!sessionId) {
@@ -435,6 +441,81 @@ export const PopupApp: React.FC = () => {
     }
   };
 
+  const filteredPageImages = useMemo(
+    () =>
+      pageImages.filter(
+        (img) => img.width >= minImgWidth && img.height >= minImgHeight
+      ),
+    [pageImages, minImgWidth, minImgHeight]
+  );
+
+  const handleScanPageImages = async () => {
+    setPageImgBusy(true);
+    setErrorBanner('');
+    setStatusMessage('');
+    try {
+      const res = await sendBg<{ images: ExtractedPageImage[]; title: string; pageUrl: string }>({
+        type: 'BG_EXTRACT_PAGE_IMAGES',
+      });
+      setPageImages(res.images);
+      const preselected = new Set(
+        res.images
+          .filter((img) => img.width >= minImgWidth && img.height >= minImgHeight)
+          .map((img) => img.url)
+      );
+      setSelectedImageUrls(preselected);
+      setStatusMessage(
+        `Found ${res.images.length} total image(s), ${preselected.size} matching size filter.`
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPageImgBusy(false);
+    }
+  };
+
+  const handleImportSelectedImages = async () => {
+    const selected = filteredPageImages.filter((img) => selectedImageUrls.has(img.url));
+    if (selected.length === 0) return;
+    setPageImgBusy(true);
+    setErrorBanner('');
+    setStatusMessage('');
+    try {
+      const res = await sendBg<{ session: CaptureSessionMetadata }>({
+        type: 'BG_IMPORT_EXTRACTED_IMAGES',
+        images: selected,
+        title: detection?.title || 'Extracted_Slides',
+        pageUrl: detection?.pageUrl || '',
+      });
+      setSession(res.session);
+      await refreshSlides(res.session.sessionId);
+      setEngineTab('visual');
+      setStatusMessage(
+        `Imported ${res.session.capturedSlides.length} raw image(s). Ready to Download PDF or ZIP below!`
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPageImgBusy(false);
+    }
+  };
+
+  const handleAutoExtractRawSlides = async () => {
+    setErrorBanner('');
+    setStatusMessage('');
+    try {
+      const res = await sendBg<{ session: CaptureSessionMetadata }>({
+        type: 'BG_AUTO_EXTRACT_SLIDE_IMAGES',
+        minWidth: minImgWidth,
+        minHeight: minImgHeight,
+      });
+      setSession(res.session);
+      setEngineTab('visual');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleLocalImagesSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
@@ -663,20 +744,170 @@ export const PopupApp: React.FC = () => {
           Visual Capture
         </button>
         <button
+          className={`tab-btn ${engineTab === 'page-images' ? 'active' : ''}`}
+          onClick={() => setEngineTab('page-images')}
+        >
+          Raw Images
+        </button>
+        <button
           className={`tab-btn ${engineTab === 'img2pdf' ? 'active' : ''}`}
           onClick={() => setEngineTab('img2pdf')}
         >
-          Images → PDF
+          Files → PDF
         </button>
         <button
           className={`tab-btn ${engineTab === 'h5p' ? 'active' : ''}`}
           onClick={() => setEngineTab('h5p')}
         >
-          H5P Package
+          H5P Pkg
         </button>
       </div>
 
-      {engineTab === 'img2pdf' ? (
+      {engineTab === 'page-images' ? (
+        <section className="card">
+          <div className="card-title">
+            <span>Raw Image Extractor (No Borders / No Screenshots)</span>
+          </div>
+          <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 12 }}>
+            Extracts the original slide <code>&lt;img&gt;</code> &amp; CSS background images directly
+            (like Image Downloader) and compiles them into a clean PDF + ZIP.
+          </p>
+
+          <div className="grid-2">
+            <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Min Width (px)
+              <input
+                type="number"
+                className="input"
+                min={0}
+                value={minImgWidth}
+                onChange={(e) => setMinImgWidth(Math.max(0, Number(e.target.value) || 0))}
+              />
+            </label>
+            <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Min Height (px)
+              <input
+                type="number"
+                className="input"
+                min={0}
+                value={minImgHeight}
+                onChange={(e) => setMinImgHeight(Math.max(0, Number(e.target.value) || 0))}
+              />
+            </label>
+          </div>
+
+          {detection?.detected && detection.totalSlides > 1 && (
+            <button
+              className="btn btn-success"
+              onClick={() => void handleAutoExtractRawSlides()}
+              disabled={isRunning || pageImgBusy}
+            >
+              <Play size={14} />
+              Auto-Extract All {detection.totalSlides} Slides (Raw Images → PDF)
+            </button>
+          )}
+
+          <button
+            className="btn btn-primary"
+            onClick={() => void handleScanPageImages()}
+            disabled={pageImgBusy || isRunning}
+          >
+            <RefreshCw size={13} />
+            {pageImgBusy ? 'Scanning Images...' : 'Scan Images on Current Page'}
+          </button>
+
+          {filteredPageImages.length > 0 && (
+            <>
+              <div className="row-between">
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  Showing {filteredPageImages.length} image(s)
+                </span>
+                <div className="row">
+                  <button
+                    className="btn btn-sm"
+                    onClick={() =>
+                      setSelectedImageUrls(new Set(filteredPageImages.map((i) => i.url)))
+                    }
+                  >
+                    Select All
+                  </button>
+                  <button className="btn btn-sm" onClick={() => setSelectedImageUrls(new Set())}>
+                    None
+                  </button>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  maxHeight: 200,
+                  overflowY: 'auto',
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: 6,
+                }}
+              >
+                {filteredPageImages.map((img) => {
+                  const checked = selectedImageUrls.has(img.url);
+                  return (
+                    <label
+                      key={img.id}
+                      style={{
+                        border: checked
+                          ? '2px solid var(--primary)'
+                          : '1px solid var(--border)',
+                        borderRadius: 6,
+                        padding: 4,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 3,
+                        background: 'var(--surface-muted)',
+                      }}
+                    >
+                      <img
+                        src={img.url}
+                        alt={img.filename}
+                        style={{
+                          width: '100%',
+                          height: 54,
+                          objectFit: 'contain',
+                          background: '#0f172a',
+                          borderRadius: 4,
+                        }}
+                      />
+                      <div className="row" style={{ gap: 4, fontSize: 10 }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = new Set(selectedImageUrls);
+                            if (e.target.checked) next.add(img.url);
+                            else next.delete(img.url);
+                            setSelectedImageUrls(next);
+                          }}
+                        />
+                        <span className="truncate">
+                          {img.slideNumber ? `#${img.slideNumber} ` : ''}
+                          {img.width}×{img.height}
+                        </span>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <button
+                className="btn btn-primary"
+                onClick={() => void handleImportSelectedImages()}
+                disabled={selectedImageUrls.size === 0 || pageImgBusy}
+              >
+                <FileText size={14} />
+                Load {selectedImageUrls.size} Selected Image(s) for PDF / ZIP
+              </button>
+            </>
+          )}
+        </section>
+      ) : engineTab === 'img2pdf' ? (
         <section className="card">
           <div className="card-title">
             <span>Convert Downloaded Images to PDF</span>

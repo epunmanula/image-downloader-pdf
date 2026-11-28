@@ -1,5 +1,6 @@
 import type { ContentScriptRequest, ContentScriptResponse } from '@/shared/messages';
 import { runDetectionInDocument } from './detector';
+import { extractImagesFromDocument } from './imageExtractor';
 import { cancelManualPicker, startManualPicker } from './manualPicker';
 import {
   navigateSlideStep,
@@ -82,6 +83,41 @@ if (!window.__LMS_SLIDE_SAVER_CONTENT_LOADED__) {
                 message.maxWaitMs
               );
               return { ok: true, ...prep };
+            }
+
+            case 'CONTENT_EXTRACT_IMAGES': {
+              const images = extractImagesFromDocument(document, frameIdGuess);
+              return { ok: true, images };
+            }
+
+            case 'CONTENT_FETCH_IMAGE_DATA_URL': {
+              let dataUrl = message.url;
+              let mimeType = 'image/png';
+              if (!message.url.startsWith('data:')) {
+                const resp = await fetch(message.url, { credentials: 'include' });
+                if (!resp.ok) {
+                  throw new Error(`HTTP ${resp.status} fetching ${message.url}`);
+                }
+                const blob = await resp.blob();
+                mimeType = blob.type || mimeType;
+                dataUrl = await new Promise<string>((resolve, reject) => {
+                  const reader = new FileReader();
+                  reader.onload = () => resolve(String(reader.result));
+                  reader.onerror = () => reject(reader.error ?? new Error('Failed to read image blob'));
+                  reader.readAsDataURL(blob);
+                });
+              } else {
+                const m = dataUrl.match(/^data:([^;]+);/);
+                if (m?.[1]) mimeType = m[1];
+              }
+              // Measure actual natural image dimensions
+              const dims = await new Promise<{ width: number; height: number }>((resolve) => {
+                const img = new Image();
+                img.onload = () => resolve({ width: img.naturalWidth || 1, height: img.naturalHeight || 1 });
+                img.onerror = () => resolve({ width: 1, height: 1 });
+                img.src = dataUrl;
+              });
+              return { ok: true, dataUrl, mimeType, width: dims.width, height: dims.height };
             }
 
             case 'CONTENT_START_MANUAL_PICKER': {

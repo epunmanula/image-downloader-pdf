@@ -252,6 +252,19 @@ export interface H5pPackageInspection {
   warnings: string[];
 }
 
+export interface ExtractedPageImage {
+  id: string;
+  url: string;
+  filename: string;
+  frameId: number;
+  sourceType: 'h5p-slide-img' | 'h5p-slide-bg' | 'img' | 'css-bg';
+  width: number;
+  height: number;
+  alt?: string;
+  slideNumber?: number;
+  orderIndex: number;
+}
+
 export interface LogEntry {
   id: string;
   timestamp: number;
