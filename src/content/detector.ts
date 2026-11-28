@@ -371,20 +371,28 @@ export function readSlideProgress(
   return { currentSlide: 0, totalSlides: 0, counterText: null };
 }
 
+function isGenericTitle(txt: string): boolean {
+  return /^(h5p|embed|course presentation|untitled presentation)$/i.test(txt.trim());
+}
+
 function extractTitle(doc: Document, overrides?: SelectorRegistryOverrides): string {
   const registry = buildSelectorRegistry(overrides);
   for (const selector of registry.titleElements) {
     try {
       const el = doc.querySelector(selector);
       const txt = el?.textContent?.replace(/\s+/g, ' ').trim();
-      if (txt && txt.length > 1) {
+      if (txt && txt.length > 1 && !isGenericTitle(txt)) {
         return txt;
       }
     } catch {
       // Ignore invalid selector.
     }
   }
-  return doc.title?.trim() || 'Untitled Presentation';
+  const fallback = doc.title?.trim();
+  if (fallback && !isGenericTitle(fallback)) {
+    return fallback;
+  }
+  return 'Untitled Presentation';
 }
 
 function detectH5pExport(

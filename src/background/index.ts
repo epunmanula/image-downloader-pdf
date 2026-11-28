@@ -257,9 +257,15 @@ async function scanActiveTab(manualRegion?: ManualRegionSpec): Promise<Detection
   }
 
   // If best is top frame (not detected) and has cross-origin iframe, return its warning cleanly
-  // Prefer top page title if iframe title is generic
-  if (best.isIframe && tab.title && (!best.title || best.title === 'Untitled Presentation')) {
-    best.title = tab.title;
+  // Prefer top-level Moodle tab title when iframe title is generic or empty
+  const cleanTabTitle = (tab.title || '').replace(/\s*\|\s*[^|]+$/, '').trim();
+  if (
+    cleanTabTitle &&
+    (!best.title ||
+      best.title === 'Untitled Presentation' ||
+      /^(h5p|embed|course presentation)$/i.test(best.title.trim()))
+  ) {
+    best.title = cleanTabTitle;
   }
   best.pageUrl = tab.url || best.pageUrl;
 
@@ -808,10 +814,19 @@ async function triggerExportDownload(params: {
   marginPt: number;
   includePdfInZip: boolean;
 }): Promise<{ files: string[]; slideCount: number; pdfPageCount: number }> {
+  const session = await getActiveSession();
+  if (!session || session.sessionId !== params.sessionId) {
+    throw new Error('Active capture session not found for export.');
+  }
+
   await ensureOffscreenDocument();
   const res = (await chrome.runtime.sendMessage({
     type: 'OFFSCREEN_BUILD_EXPORT',
-    ...params,
+    kind: params.kind,
+    session,
+    pageMode: params.pageMode,
+    marginPt: params.marginPt,
+    includePdfInZip: params.includePdfInZip,
   } satisfies RuntimeMessage)) as
     | {
       ok: true;

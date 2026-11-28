@@ -953,6 +953,16 @@ export const PopupApp: React.FC = () => {
                 <FolderDown size={13} />
                 Download Individual PNGs to Folder
               </button>
+              {errorBanner && (
+                <div className="alert alert-danger">
+                  <strong>Export Error:</strong> {errorBanner}
+                </div>
+              )}
+              {statusMessage && (
+                <div className="alert alert-info">
+                  <span>{statusMessage}</span>
+                </div>
+              )}
             </section>
           )}
         </>

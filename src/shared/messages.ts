@@ -45,7 +45,7 @@ export type RuntimeMessage =
   | { type: 'CONTENT_MANUAL_REGION_SELECTED'; manualRegion: ManualRegionSpec }
   | { type: 'CONTENT_MANUAL_PICKER_CANCELLED' }
   | { type: 'OFFSCREEN_CROP_IMAGE'; dataUrl: string; rect: ViewportRect; format: ImageFormat; quality: number }
-  | { type: 'OFFSCREEN_BUILD_EXPORT'; kind: 'pdf' | 'zip' | 'both'; sessionId: string; pageMode: PdfPageMode; marginPt: number; includePdfInZip: boolean }
+  | { type: 'OFFSCREEN_BUILD_EXPORT'; kind: 'pdf' | 'zip' | 'both'; session: CaptureSessionMetadata; pageMode: PdfPageMode; marginPt: number; includePdfInZip: boolean }
   | { type: 'OFFSCREEN_REVOKE_URL'; url: string }
   | { type: 'UI_SESSION_UPDATED'; session: CaptureSessionMetadata | null };
 

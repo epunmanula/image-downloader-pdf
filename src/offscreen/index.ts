@@ -3,7 +3,6 @@ import { generateSlidesZip } from '@/export/zipGenerator';
 import type { RuntimeMessage } from '@/shared/messages';
 import { formatSlideFilename, sanitizeFolderName } from '@/shared/utils';
 import { getSlidesBySession } from '@/storage/indexedDb';
-import { getActiveSession } from '@/storage/settings';
 import { cropAndAnalyzeScreenshot } from './imageProcessor';
 
 const createdUrls = new Set<string>();
@@ -45,12 +44,12 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
       }
 
       if (message.type === 'OFFSCREEN_BUILD_EXPORT') {
-        const session = await getActiveSession();
-        if (!session || session.sessionId !== message.sessionId) {
-          throw new Error('Active capture session not found for export.');
+        const session = message.session;
+        if (!session || !session.sessionId) {
+          throw new Error('Capture session metadata missing for export.');
         }
 
-        const slides = await getSlidesBySession(message.sessionId, false);
+        const slides = await getSlidesBySession(session.sessionId, false);
         if (slides.length === 0) {
           throw new Error('No captured slides found in IndexedDB.');
         }
@@ -81,7 +80,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             createdUrls.add(pdfUrl);
             exports.push({
               url: pdfUrl,
-              filename: `${safeTitle}.pdf`,
+              filename: `${safeTitle}/${safeTitle}.pdf`,
               pageCount: pdfPageCount,
             });
           }
@@ -97,7 +96,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
           createdUrls.add(zipUrl);
           exports.push({
             url: zipUrl,
-            filename: `${safeTitle}_Images.zip`,
+            filename: `${safeTitle}/${safeTitle}_Images.zip`,
           });
         }
 
