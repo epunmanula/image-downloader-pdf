@@ -979,7 +979,7 @@ export const PopupApp: React.FC = () => {
             <span>H5P Direct Extraction (Permitted Only)</span>
           </div>
           <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 12 }}>
-            Inspects official <code>.h5p</code> archives (<code>content.json</code> & mapped images) when export is enabled by the LMS. Visual Capture (Engine B) is recommended for full composite slide renders.
+            Inspects official <code>.h5p</code> archives (<code>content.json</code> &amp; mapped images) when export is enabled by the LMS. Use Visual Capture or Raw Images for full slide exports.
           </p>
 
           {detection?.h5pExportAvailable && detection.h5pExportUrl ? (

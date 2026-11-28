@@ -1,27 +1,26 @@
-# LMS Slide Saver — Integration & Acceptance Test Plan
+# Integration & Acceptance Checklist
 
-This document specifies the manual and automated verification procedures for **LMS Slide Saver** across Moodle H5P Course Presentations and edge cases.
+Manual and automated verification scenarios for **LMS Slide Saver** across Moodle H5P Course Presentations and edge cases.
 
-> **Important Compatibility Note:** Automated unit tests in `tests/` verify DOM detection, navigation logic, DPR-aware cropping, IndexedDB persistence, PDF assembly (`pdf-lib`), ZIP archiving (`JSZip`), and `.h5p` archive parsing against simulated DOM fixtures and binary assets. Compatibility with any specific live institutional instance (such as `https://lms.nibmworldwide.com/mod/hvp/view.php?id=11900666`) must be verified by signing into an authorized account and running the scenarios below.
-
-## Test Scenarios
+## Verification Matrix
 
 | # | Scenario | Expected Behavior | Verification Criteria |
 |---|----------|-------------------|-----------------------|
-| 1 | Normal H5P Course Presentation | Extension detects `.h5p-course-presentation`, `.h5p-slides-wrapper`, controls, and slide counter | Confidence = `HIGH`, stage dimensions match `.h5p-slides-wrapper` (excludes footer/controls) |
-| 2 | Moodle legacy HVP (`/mod/hvp/view.php`) | Detects Moodle HVP URL, inspects inside H5P iframe, extracts presentation title and slide count | `platform === 'moodle-hvp'`, captures clean slides without Moodle navbar/sidebar |
-| 3 | Cross-origin embedded H5P iframe | Top frame detects cross-origin iframe and prompts user to grant permission for that specific origin | Clicking "Grant Access" calls `chrome.permissions.request({ origins: [origin] })` and rescans |
-| 4 | 10-slide presentation | Captures slides 1–10 sequentially | PDF has exactly 10 pages; ZIP has `slide_001.png`–`slide_010.png` + `manifest.json` |
-| 5 | 58-slide presentation | Captures slides 1–58 sequentially without rate-limit errors or memory crashes | PDF has exactly 58 pages; no skipped first slide or duplicated final slide |
-| 6 | Lazy-loaded images & web fonts | `prepareSlideForCapture` switches `loading="lazy"` to `"eager"`, awaits `img.decode()` and `document.fonts.ready` | Rendered slides contain crisp images and loaded fonts |
-| 7 | Varied slide dimensions / DPR / zoom | `computeCropPixels` multiplies stage bounding box by `devicePixelRatio` and clamps to screenshot | Cropped PNGs preserve aspect ratio without clipping or stretching |
-| 8 | Failed or missing media | Broken images are logged as warnings; failed slide captures pause safely and list the failed slide | Missing slide is never silently marked captured; user can retry individual slides |
-| 9 | User interrupts capture (tab switch / Pause) | `chrome.tabs.onActivated` / Pause button halts loop cleanly and preserves completed slides in IndexedDB | Capture pauses immediately without capturing the wrong tab |
-| 10 | User resumes interrupted capture | Clicking **Resume** navigates to first uncaptured slide and continues to end | Final PDF/ZIP contains slides `1..N` in exact sequential order |
-| 11 | Start from Slide 1 while at Slide 30/58 | Navigates backwards safely until slide 1, verifies slide 1, captures 1–58, optionally restores slide 30 | First slide captured is Slide 1, not Slide 30 |
-| 12 | Manual Region Fallback | Clicking **Pick Region Manually** opens interactive click/drag overlay; selection persists for capture | Manual rect/selector crops only the selected area |
+| 1 | Standard H5P Course Presentation | Detects `.h5p-course-presentation`, `.h5p-slide.h5p-current`, controls, and slide counter | Confidence = `HIGH`, stage bounds exclude H5P footer/controls |
+| 2 | Moodle `mod_hvp` (`/mod/hvp/view.php`) | Detects Moodle HVP URL, inspects inside H5P iframe, extracts title and slide count | `platform === 'moodle-hvp'`, captures clean slides without Moodle navbar/sidebar |
+| 3 | Cross-origin embedded H5P iframe | Top frame detects cross-origin iframe and prompts user to grant host permission for that origin | Clicking "Grant Access" calls `chrome.permissions.request({ origins: [origin] })` and rescans |
+| 4 | 10-slide presentation | Captures slides 1–10 sequentially | PDF has 10 pages; ZIP contains `slide_001.png`–`slide_010.png` + `manifest.json` |
+| 5 | 50+ slide presentation | Captures all slides sequentially without rate-limit errors | PDF page count matches captured slides; first/last slides are neither skipped nor duplicated |
+| 6 | Lazy-loaded images & web fonts | `prepareSlideForCapture` switches `loading="lazy"` to `"eager"` and awaits `img.decode()` + `document.fonts.ready` | Slides render with loaded images and fonts |
+| 7 | Varied display DPI / zoom | `computeCropPixels` scales stage coordinates by `devicePixelRatio` and clamps to screenshot bounds | Cropped images preserve original aspect ratio without clipping |
+| 8 | Failed or missing media | Broken images log warnings; failed captures pause safely and list the slide number | Missing slides are never silently skipped; individual slides can be retried |
+| 9 | Tab switch or manual Pause | `chrome.tabs.onActivated` / Pause halts capture loop and preserves saved slides in IndexedDB | Session pauses immediately without capturing the wrong tab |
+| 10 | Resume interrupted capture | Clicking **Resume** navigates to the first uncaptured slide and continues | Final PDF/ZIP contains slides `1..N` in exact order |
+| 11 | Start from Slide 1 mid-deck | Rewinds safely to slide 1, verifies slide 1, captures `1..N`, optionally restores initial slide | First captured slide is Slide 1 |
+| 12 | Raw Image Extraction | Extracts original `<img>` / CSS `background-image` assets per slide in order | Zero screenshot borders or surrounding page elements |
+| 13 | Manual Region Picker | Interactive click/drag overlay captures custom stage selection | Crops strictly to the user-selected region |
 
-## Running Automated Unit Tests
+## Running Tests
 
 ```bash
 npm install
