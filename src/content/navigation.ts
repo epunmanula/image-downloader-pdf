@@ -79,13 +79,14 @@ export function scrollStageIntoView(
 
     // Ensure fixed top navbars (e.g. Moodle Boost .fixed-top) do not overlap top of slide
     const topDoc = window.top?.document ?? document;
+    const topView = topDoc.defaultView ?? window;
     const fixedBars = Array.from(
-      topDoc.querySelectorAll<HTMLElement>('nav.fixed-top, header.fixed-top, .navbar.fixed-top')
+      topDoc.querySelectorAll<HTMLElement>('nav.fixed-top, header.fixed-top, .navbar.fixed-top, #page-wrapper > nav')
     );
     let maxBarBottom = 0;
     for (const bar of fixedBars) {
-      const st = (topDoc.defaultView ?? window).getComputedStyle(bar);
-      if (st.display !== 'none' && st.visibility !== 'hidden') {
+      const st = topView.getComputedStyle(bar);
+      if (st.display !== 'none' && st.visibility !== 'hidden' && (st.position === 'fixed' || st.position === 'sticky')) {
         const br = bar.getBoundingClientRect();
         if (br.top <= 5 && br.bottom > maxBarBottom && br.height < 160) {
           maxBarBottom = br.bottom;
@@ -93,15 +94,36 @@ export function scrollStageIntoView(
       }
     }
     if (maxBarBottom > 0) {
-      const targetRect = (hostIframe ?? stage).getBoundingClientRect();
-      if (targetRect.top < maxBarBottom + 4) {
-        const delta = targetRect.top - (maxBarBottom + 6);
-        const scrollRoot =
-          topDoc.querySelector<HTMLElement>('#page') ?? topDoc.scrollingElement;
-        if (scrollRoot) {
-          scrollRoot.scrollTop += delta;
-        } else {
-          (window.top ?? window).scrollBy(0, delta);
+      // Must measure stage in top-window viewport coordinates (even when running inside an iframe!)
+      const topRect = computeTopViewportRect(stage, hostIframe).rect;
+      if (topRect.y < maxBarBottom + 8) {
+        const delta = topRect.y - (maxBarBottom + 10);
+        // Find actual scrollable ancestor in top document (e.g. Moodle #page.drawers)
+        let scrolled = false;
+        if (hostIframe || window !== window.top) {
+          let el: HTMLElement | null =
+            hostIframe ?? (window.frameElement as HTMLElement | null);
+          while (el && el !== topDoc.body) {
+            const st = topView.getComputedStyle(el);
+            if (
+              (st.overflowY === 'auto' || st.overflowY === 'scroll') &&
+              el.scrollHeight > el.clientHeight + 2
+            ) {
+              el.scrollTop += delta;
+              scrolled = true;
+              break;
+            }
+            el = el.parentElement;
+          }
+        }
+        if (!scrolled) {
+          const scrollRoot =
+            topDoc.querySelector<HTMLElement>('#page') ?? topDoc.scrollingElement;
+          if (scrollRoot && scrollRoot.scrollHeight > scrollRoot.clientHeight + 2) {
+            scrollRoot.scrollTop += delta;
+          } else {
+            topView.scrollBy(0, delta);
+          }
         }
       }
     }
